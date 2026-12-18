@@ -1,0 +1,9 @@
+{"timestamp":"00:00:29.025","source":"Server","level":"LOG","message":"- Cache Components enabled"}
+{"timestamp":"00:00:29.026","source":"Server","level":"LOG","message":"- Partial Prefetching enabled"}
+{"timestamp":"00:00:29.027","source":"Server","level":"LOG","message":"- Experiments (use with caution):"}
+{"timestamp":"00:00:29.028","source":"Server","level":"LOG","message":"  ✓ agentFeedback"}
+{"timestamp":"00:00:29.029","source":"Server","level":"LOG","message":""}
+{"timestamp":"00:00:56.301","source":"Server","level":"LOG","message":"○ Compiling / ..."}
+{"timestamp":"00:01:32.191","source":"Browser","level":"INFO","message":"Download the React DevTools for a better development experience: https://react.dev/link/react-devtools"}
+{"timestamp":"02:54:45.983","source":"Server","level":"LOG","message":"○ Compiling /_not-found/page ..."}
+{"timestamp":"02:56:20.724","source":"Browser","level":"INFO","message":"Download the React DevTools for a better development experience: https://react.dev/link/react-devtools"}
