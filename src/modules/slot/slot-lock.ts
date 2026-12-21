@@ -4,13 +4,16 @@ import AppError from '../../errors/AppError.js';
 import { SlotLock } from './slot-lock.model.js';
 
 const LOCK_TTL_MS = 60_000;
-const LOCK_RETRY_ATTEMPTS = 50;
+const LOCK_RENEW_INTERVAL_MS = 20_000;
+const LOCK_RETRY_ATTEMPTS = 200;
 const LOCK_RETRY_DELAY_MS = 25;
 
 interface AcquiredSlotLock {
+  _id: Types.ObjectId;
   doctor: Types.ObjectId;
   date: string;
   owner: string;
+  stopHeartbeat: () => void;
 }
 
 let lockIndexesPromise: Promise<unknown> | null = null;
@@ -36,6 +39,23 @@ const isDuplicateKeyError = (error: unknown): boolean => {
 
 const sleep = (ms: number): Promise<void> => {
   return new Promise((resolve) => setTimeout(resolve, ms));
+};
+
+const startLockHeartbeat = (
+  lockId: Types.ObjectId,
+  owner: string,
+): (() => void) => {
+  const timer = setInterval(() => {
+    void SlotLock.updateOne(
+      { _id: lockId, owner },
+      { $set: { expiresAt: new Date(Date.now() + LOCK_TTL_MS) } },
+    ).catch((error: unknown) => {
+      console.error('Failed to renew slot lock:', error);
+    });
+  }, LOCK_RENEW_INTERVAL_MS);
+
+  timer.unref?.();
+  return () => clearInterval(timer);
 };
 
 const acquireSlotLock = async (
@@ -72,7 +92,13 @@ const acquireSlotLock = async (
       ).lean<{ _id: Types.ObjectId }>();
 
       if (lock) {
-        return { doctor, date, owner };
+        return {
+          _id: lock._id,
+          doctor,
+          date,
+          owner,
+          stopHeartbeat: startLockHeartbeat(lock._id, owner),
+        };
       }
     } catch (error) {
       if (!isDuplicateKeyError(error)) {
@@ -92,7 +118,9 @@ const acquireSlotLock = async (
 };
 
 const releaseSlotLock = async (lock: AcquiredSlotLock): Promise<void> => {
+  lock.stopHeartbeat();
   await SlotLock.deleteOne({
+    _id: lock._id,
     doctor: lock.doctor,
     date: lock.date,
     owner: lock.owner,

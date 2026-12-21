@@ -9,6 +9,9 @@ import { PrescriptionRoutes } from '../modules/prescription.routes.js';
 import { DoctorPrescriptionRoutes } from '../modules/doctor-prescription.routes.js';
 import { AdminRoutes } from '../modules/admin.routes.js';
 import UploadRoutes from '../modules/upload/upload.route.js';
+import { PaymentRoutes } from '../modules/payment.routes.js';
+import { WishlistRoutes } from '../modules/wishlist.routes.js';
+import { AiRoutes } from '../modules/ai/ai.routes.js';
 
 const router = Router();
 const moduleRoutes = [
@@ -51,6 +54,18 @@ const moduleRoutes = [
   {
     path: '/upload',
     route: UploadRoutes,
+  },
+  {
+    path: '/payments',
+    route: PaymentRoutes,
+  },
+  {
+    path: '/wishlist',
+    route: WishlistRoutes,
+  },
+  {
+    path: '/ai',
+    route: AiRoutes,
   },
 ];
 moduleRoutes.forEach((route) => {

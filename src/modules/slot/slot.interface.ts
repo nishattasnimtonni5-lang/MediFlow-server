@@ -12,6 +12,10 @@ export interface ISlot {
   endTime: string;
   consultationFee: number;
   mode: SlotMode;
+  /** Set to true once a confirmed payment claims this slot */
+  isBooked?: boolean;
+  /** Patient ID string that booked this slot */
+  bookedBy?: string;
   createdAt?: Date;
   updatedAt?: Date;
 }

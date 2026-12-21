@@ -1,4 +1,4 @@
-import type { Types } from 'mongoose';
+import type { QueryFilter, SortOrder, Types } from 'mongoose';
 import { Appointment } from '../appointment/appointment.model.js';
 import {
   APPOINTMENT_STATUSES,
@@ -7,7 +7,10 @@ import {
 import type {
   DoctorAnalyticsResponse,
   DoctorAppointmentStatusCounts,
+  DoctorSearchParams,
+  DoctorSearchResponse,
   IDoctor,
+  PublicDoctor,
 } from './doctor.interface.js';
 import { Doctor } from './doctor.model.js';
 
@@ -48,6 +51,82 @@ const getFeaturedDoctors = async (limit = 6): Promise<IDoctor[]> => {
     .sort({ rating: -1, reviewCount: -1, createdAt: -1 })
     .limit(limit)
     .lean<IDoctor[]>();
+};
+
+const PUBLIC_DOCTOR_FIELDS =
+  'doctorId name specialization qualification experienceYears hospital consultationFee profileImage bio rating reviewCount isVerified isFeatured';
+
+const escapeRegex = (value: string): string => {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+};
+
+const searchDoctors = async (
+  params: DoctorSearchParams,
+): Promise<DoctorSearchResponse> => {
+  const filter: Record<string, unknown> = {
+    isVerified: true,
+    isSuspended: { $ne: true },
+    doctorId: { $nin: ['', null] },
+  };
+
+  if (params.department) {
+    filter.specialization = {
+      $regex: escapeRegex(params.department),
+      $options: 'i',
+    };
+  }
+
+  if (params.location) {
+    filter.hospital = {
+      $regex: escapeRegex(params.location),
+      $options: 'i',
+    };
+  }
+
+  if (params.minFee !== undefined || params.maxFee !== undefined) {
+    const feeFilter: Record<string, number> = {};
+    if (params.minFee !== undefined) {
+      feeFilter.$gte = params.minFee;
+    }
+    if (params.maxFee !== undefined) {
+      feeFilter.$lte = params.maxFee;
+    }
+    filter.consultationFee = feeFilter;
+  }
+
+  const direction: SortOrder = params.sortOrder === 'asc' ? 1 : -1;
+  const sort: Record<string, SortOrder> = {
+    [params.sortBy]: direction,
+  };
+  if (params.sortBy !== 'name') {
+    sort.name = 1;
+  }
+  sort._id = 1;
+
+  const [doctors, total] = await Promise.all([
+    Doctor.find(filter as QueryFilter<IDoctor>)
+      .sort(sort)
+      .skip(params.skip)
+      .limit(params.limit)
+      .select(PUBLIC_DOCTOR_FIELDS)
+      .lean<PublicDoctor[]>(),
+    Doctor.countDocuments(filter as QueryFilter<IDoctor>),
+  ]);
+
+  const totalPages = total === 0 ? 0 : Math.ceil(total / params.limit);
+
+  return {
+    doctors,
+    pagination: {
+      page: params.page,
+      limit: params.limit,
+      skip: params.skip,
+      total,
+      totalPages,
+      hasNextPage: params.skip + doctors.length < total,
+      hasPreviousPage: params.skip > 0,
+    },
+  };
 };
 
 const createEmptyStatusCounts = (): DoctorAppointmentStatusCounts => {
@@ -210,7 +289,69 @@ const getAnalytics = async (
   };
 };
 
+const getVerifiedSpecializations = async (): Promise<string[]> => {
+  const raw: unknown[] = await Doctor.distinct('specialization', {
+    isVerified: true,
+    isSuspended: { $ne: true },
+    doctorId: { $nin: ['', null] },
+    specialization: { $type: 'string', $ne: '' },
+  });
+
+  const unique = new Map<string, string>();
+  for (const value of raw) {
+    if (typeof value !== 'string') {
+      continue;
+    }
+    const trimmed = value.trim();
+    if (!trimmed || trimmed.length > 100) {
+      continue;
+    }
+    const key = trimmed.toLowerCase();
+    if (!unique.has(key)) {
+      unique.set(key, trimmed);
+    }
+  }
+
+  return [...unique.values()].sort((a, b) => a.localeCompare(b));
+};
+
+const getVerifiedDoctorsByDepartment = async (
+  department: string,
+  limit = 3,
+): Promise<PublicDoctor[]> => {
+  const trimmed = department.trim();
+  if (!trimmed) {
+    return [];
+  }
+
+  const safeLimit = Math.min(Math.max(Math.trunc(limit), 1), 5);
+  const filter: Record<string, unknown> = {
+    isVerified: true,
+    isSuspended: { $ne: true },
+    doctorId: { $nin: ['', null] },
+    specialization: {
+      $regex: `^${escapeRegex(trimmed)}$`,
+      $options: 'i',
+    },
+  };
+
+  return Doctor.find(filter as QueryFilter<IDoctor>)
+    .sort({
+      rating: -1,
+      reviewCount: -1,
+      experienceYears: -1,
+      name: 1,
+      _id: 1,
+    })
+    .limit(safeLimit)
+    .select(PUBLIC_DOCTOR_FIELDS)
+    .lean<PublicDoctor[]>();
+};
+
 export const doctorService = {
   getFeaturedDoctors,
+  searchDoctors,
   getAnalytics,
+  getVerifiedSpecializations,
+  getVerifiedDoctorsByDepartment,
 };

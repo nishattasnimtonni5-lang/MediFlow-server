@@ -2,6 +2,7 @@ import type { Types } from 'mongoose';
 import type { SlotMode } from '../slot/slot.interface.js';
 
 export const APPOINTMENT_STATUSES = [
+  'AwaitingPayment',
   'Pending',
   'Confirmed',
   'In-Progress',

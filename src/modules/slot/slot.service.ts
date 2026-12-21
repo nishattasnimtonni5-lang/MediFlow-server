@@ -1,6 +1,8 @@
 import type { Types } from 'mongoose';
 import { isObjectIdOrHexString } from 'mongoose';
 import AppError from '../../errors/AppError.js';
+import { findOverlappingAppointment } from '../appointment/appointment-conflicts.js';
+import { Appointment } from '../appointment/appointment.model.js';
 import type { IDoctor } from '../doctor/doctor.interface.js';
 import type {
   ISlot,
@@ -58,6 +60,49 @@ const assertNoOverlap = async (
   );
 };
 
+const assertNoAppointmentConflict = async (
+  doctor: Types.ObjectId,
+  date: string,
+  startTime: string,
+  endTime: string,
+): Promise<void> => {
+  const conflict = await findOverlappingAppointment({
+    doctor,
+    date,
+    startTime,
+    endTime,
+  });
+
+  if (conflict) {
+    throw new AppError(
+      409,
+      'This slot overlaps an existing appointment for this doctor. Please choose another time.',
+    );
+  }
+};
+
+const assertSlotHasNoLinkedAppointment = async (
+  slotId: Types.ObjectId,
+  action: 'update' | 'delete',
+): Promise<void> => {
+  // Fallback bookings historically stored `slot` as a hex string, while the
+  // care server stores it as an ObjectId. Match both forms so schedule changes
+  // cannot bypass the link check.
+  const linkedAppointment = await Appointment.collection.findOne({
+    $or: [{ slot: slotId }, { slot: slotId.toHexString() }],
+    status: { $ne: 'Cancelled' },
+  });
+
+  if (linkedAppointment) {
+    throw new AppError(
+      409,
+      action === 'update'
+        ? 'This slot is linked to an appointment and its schedule cannot be changed.'
+        : 'This slot is linked to an appointment and cannot be deleted.',
+    );
+  }
+};
+
 const assertValidTimeRange = (startTime: string, endTime: string): void => {
   if (timeToMinutes(endTime) <= timeToMinutes(startTime)) {
     throw new AppError(400, 'endTime must be after startTime');
@@ -107,6 +152,12 @@ const createSlot = async (
 
   return withSlotLocks(doctor._id, [payload.date], async () => {
     await assertNoOverlap(
+      doctor._id,
+      payload.date,
+      payload.startTime,
+      payload.endTime,
+    );
+    await assertNoAppointmentConflict(
       doctor._id,
       payload.date,
       payload.startTime,
@@ -178,6 +229,8 @@ const updateSlotForDoctor = async (
         updates.endTime !== undefined;
 
       if (scheduleChanged) {
+        await assertSlotHasNoLinkedAppointment(slot._id, 'update');
+
         const nextDate = updates.date ?? slot.date;
         const nextStartTime = updates.startTime ?? slot.startTime;
         const nextEndTime = updates.endTime ?? slot.endTime;
@@ -189,6 +242,12 @@ const updateSlotForDoctor = async (
           nextStartTime,
           nextEndTime,
           slot._id,
+        );
+        await assertNoAppointmentConflict(
+          doctor,
+          nextDate,
+          nextStartTime,
+          nextEndTime,
         );
       }
 
@@ -230,16 +289,38 @@ const deleteSlotForDoctor = async (
     throw new AppError(400, 'Invalid slot ID');
   }
 
-  const slot = await Slot.findOneAndDelete({
+  const current = await Slot.findOne({
     _id: slotId,
     doctor,
-  }).lean<ISlot>();
+  })
+    .select({ date: 1 })
+    .lean<{ date: string }>();
 
-  if (!slot) {
+  if (!current) {
     throw new AppError(404, 'Slot not found');
   }
 
-  return slot;
+  return withSlotLocks(doctor, [current.date], async () => {
+    const slot = await Slot.findOne({
+      _id: slotId,
+      doctor,
+    });
+
+    if (!slot) {
+      throw new AppError(404, 'Slot not found');
+    }
+
+    await assertSlotHasNoLinkedAppointment(slot._id, 'delete');
+    await assertNoAppointmentConflict(
+      doctor,
+      slot.date,
+      slot.startTime,
+      slot.endTime,
+    );
+
+    await slot.deleteOne();
+    return slot.toObject();
+  });
 };
 
 export const slotService = {

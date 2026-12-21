@@ -6,6 +6,7 @@ import AppError from '../errors/AppError.js';
 import env from '../config/env.js';
 import type { IDoctor } from '../modules/doctor/doctor.interface.js';
 import { Doctor } from '../modules/doctor/doctor.model.js';
+import { getBearerJwt } from '../utils/jwt.js';
 
 export type AuthenticatedDoctor = IDoctor & { _id: Types.ObjectId };
 
@@ -121,37 +122,48 @@ export const getRequestDoctor = (req: Request): AuthenticatedDoctor => {
 
 export const requireDoctor: RequestHandler = async (req, _res, next) => {
   try {
-    const secret = env.BETTER_AUTH_SECRET;
-    if (!secret) {
-      throw new AppError(500, 'Authentication is not configured');
+    const jwt = getBearerJwt(req);
+    let userId: string;
+
+    if (jwt) {
+      if (jwt.role !== 'doctor') {
+        throw new AppError(403, 'Doctor access required');
+      }
+      userId = jwt.sub;
+    } else {
+      const secret = env.BETTER_AUTH_SECRET;
+      if (!secret) {
+        throw new AppError(500, 'Authentication is not configured');
+      }
+
+      const sessionToken = getSessionToken(req.headers.cookie, secret);
+      if (!sessionToken) {
+        throw new AppError(401, 'Authentication required');
+      }
+
+      const session = await mongoose.connection
+        .collection('session')
+        .findOne<SessionDocument>({ token: sessionToken });
+
+      if (!session || session.userId === undefined || session.userId === null) {
+        throw new AppError(401, 'Invalid or expired session');
+      }
+
+      const expiresAt =
+        session.expiresAt instanceof Date
+          ? session.expiresAt
+          : new Date(session.expiresAt ?? 0);
+
+      if (
+        !Number.isFinite(expiresAt.getTime()) ||
+        expiresAt.getTime() <= Date.now()
+      ) {
+        throw new AppError(401, 'Invalid or expired session');
+      }
+
+      userId = String(session.userId);
     }
 
-    const sessionToken = getSessionToken(req.headers.cookie, secret);
-    if (!sessionToken) {
-      throw new AppError(401, 'Authentication required');
-    }
-
-    const session = await mongoose.connection
-      .collection('session')
-      .findOne<SessionDocument>({ token: sessionToken });
-
-    if (!session || session.userId === undefined || session.userId === null) {
-      throw new AppError(401, 'Invalid or expired session');
-    }
-
-    const expiresAt =
-      session.expiresAt instanceof Date
-        ? session.expiresAt
-        : new Date(session.expiresAt ?? 0);
-
-    if (
-      !Number.isFinite(expiresAt.getTime()) ||
-      expiresAt.getTime() <= Date.now()
-    ) {
-      throw new AppError(401, 'Invalid or expired session');
-    }
-
-    const userId = String(session.userId);
     const doctor = await Doctor.findOne({ userId }).lean<AuthenticatedDoctor>();
 
     if (!doctor) {

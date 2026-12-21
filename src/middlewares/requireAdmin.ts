@@ -2,6 +2,7 @@ import type { Request, RequestHandler } from 'express';
 import mongoose, { Types } from 'mongoose';
 import AppError from '../errors/AppError.js';
 import { getAuthenticatedSession } from '../utils/sessionAuth.js';
+import { getBearerJwt } from '../utils/jwt.js';
 
 export interface AuthenticatedAdmin {
   _id: Types.ObjectId;
@@ -36,8 +37,18 @@ export const getRequestAdmin = (req: Request): AuthenticatedAdmin => {
 
 export const requireAdmin: RequestHandler = async (req, _res, next) => {
   try {
-    const session = await getAuthenticatedSession(req);
-    const userId = String(session.userId);
+    const jwt = getBearerJwt(req);
+    let userId: string;
+
+    if (jwt) {
+      if (jwt.role !== 'admin') {
+        throw new AppError(403, 'Admin access required');
+      }
+      userId = jwt.sub;
+    } else {
+      const session = await getAuthenticatedSession(req);
+      userId = String(session.userId);
+    }
 
     if (!/^[a-f0-9]{24}$/i.test(userId)) {
       throw new AppError(401, 'Invalid or expired session');

@@ -1,4 +1,56 @@
+import type { Types } from 'mongoose';
 import type { AppointmentStatus } from '../appointment/appointment.interface.js';
+
+export type PublicDoctor = Pick<
+  IDoctor,
+  | 'doctorId'
+  | 'name'
+  | 'specialization'
+  | 'qualification'
+  | 'experienceYears'
+  | 'hospital'
+  | 'consultationFee'
+  | 'profileImage'
+  | 'bio'
+  | 'rating'
+  | 'reviewCount'
+  | 'isVerified'
+  | 'isFeatured'
+> & { _id: Types.ObjectId };
+
+export type DoctorSearchSortField =
+  | 'rating'
+  | 'consultationFee'
+  | 'experienceYears'
+  | 'name'
+  | 'createdAt';
+
+export interface DoctorSearchParams {
+  department?: string;
+  minFee?: number;
+  maxFee?: number;
+  location?: string;
+  sortBy: DoctorSearchSortField;
+  sortOrder: 'asc' | 'desc';
+  page: number;
+  limit: number;
+  skip: number;
+}
+
+export interface DoctorSearchPagination {
+  page: number;
+  limit: number;
+  skip: number;
+  total: number;
+  totalPages: number;
+  hasNextPage: boolean;
+  hasPreviousPage: boolean;
+}
+
+export interface DoctorSearchResponse {
+  doctors: PublicDoctor[];
+  pagination: DoctorSearchPagination;
+}
 
 export interface IDoctor {
   doctorId: string;

@@ -38,6 +38,14 @@ const slotSchema = new Schema<ISlot>(
       required: true,
       enum: SLOT_MODES,
     },
+    isBooked: {
+      type: Boolean,
+      default: false,
+    },
+    bookedBy: {
+      type: String,
+      default: null,
+    },
   },
   {
     timestamps: true,
