@@ -40,6 +40,8 @@ export interface IAppointment {
   attendance: AppointmentAttendanceStatus;
   attendanceMarkedAt?: Date;
   cancelledAt?: Date;
+  meetLink?: string | null;
+  calendarEventId?: string | null;
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -54,7 +56,7 @@ export interface AppointmentDoctorSummary {
   profileImage: string;
 }
 
-export type AppointmentResponse = Omit<IAppointment, 'doctor'> & {
+export type AppointmentResponse = Omit<IAppointment, 'doctor' | 'calendarEventId'> & {
   doctor: AppointmentDoctorSummary | null;
 };
 
@@ -65,7 +67,7 @@ export interface AppointmentPatientSummary {
 
 export type DoctorQueueAppointmentResponse = Omit<
   IAppointment,
-  'patient' | 'doctor'
+  'patient' | 'doctor' | 'calendarEventId'
 > & {
   patient: AppointmentPatientSummary | null;
 };

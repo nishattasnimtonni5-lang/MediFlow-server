@@ -27,6 +27,17 @@ interface EnvConfig {
   GEMINI_MODEL: string;
   /** Request timeout in milliseconds for Gemini calls. */
   GEMINI_TIMEOUT_MS: number;
+  /** Google OAuth client for Calendar / Meet — separate from Better Auth login */
+  GOOGLE_CALENDAR_CLIENT_ID: string;
+  GOOGLE_CALENDAR_CLIENT_SECRET: string;
+  /** Must match exactly the URI registered in Google Cloud Console */
+  GOOGLE_CALENDAR_REDIRECT_URI: string;
+  /**
+   * 32-byte (256-bit) key for encrypting Google OAuth tokens at rest.
+   * Provide as 64-char hex or 44-char base64. Required for Calendar to work.
+   * Generate with: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+   */
+  GOOGLE_TOKEN_ENCRYPTION_KEY: string;
 }
 
 const requireEnv = (name: string): string => {
@@ -71,6 +82,34 @@ const env: EnvConfig = {
     1000,
     120000,
   ),
+  GOOGLE_CALENDAR_CLIENT_ID: process.env.GOOGLE_CALENDAR_CLIENT_ID?.trim() ?? '',
+  GOOGLE_CALENDAR_CLIENT_SECRET: process.env.GOOGLE_CALENDAR_CLIENT_SECRET?.trim() ?? '',
+  GOOGLE_CALENDAR_REDIRECT_URI:
+    process.env.GOOGLE_CALENDAR_REDIRECT_URI?.trim() ||
+    'http://localhost:5001/api/v1/meet/callback',
+  GOOGLE_TOKEN_ENCRYPTION_KEY:
+    process.env.GOOGLE_TOKEN_ENCRYPTION_KEY?.trim() ?? '',
 };
+
+// ── Startup warnings for optional-but-important configuration ────────────────
+(function warnMissingConfig() {
+  const calendarVars = [
+    'GOOGLE_CALENDAR_CLIENT_ID',
+    'GOOGLE_CALENDAR_CLIENT_SECRET',
+    'GOOGLE_TOKEN_ENCRYPTION_KEY',
+  ];
+  const missing = calendarVars.filter(
+    (name) => !process.env[name]?.trim(),
+  );
+  if (missing.length > 0) {
+    console.warn(
+      '[config] Google Calendar integration DISABLED — missing env vars:',
+      missing.join(', '),
+    );
+    console.warn(
+      '[config] Online appointment Meet links will not be generated until these are set.',
+    );
+  }
+})();
 
 export default env;

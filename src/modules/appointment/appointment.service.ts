@@ -77,7 +77,7 @@ const attachDoctors = async (
     ]),
   );
 
-  return appointments.map(({ doctor, ...appointment }) => ({
+  return appointments.map(({ doctor, calendarEventId: _ceid, ...appointment }) => ({
     ...appointment,
     doctor: doctorsById.get(String(doctor)) ?? null,
   }));
@@ -117,7 +117,7 @@ const attachPatients = async (
     ]),
   );
 
-  return appointments.map(({ patient, doctor: _doctor, ...appointment }) => ({
+  return appointments.map(({ patient, doctor: _doctor, calendarEventId: _ceid, ...appointment }) => ({
     ...appointment,
     attendance: appointment.attendance ?? 'Pending',
     patient: patientsById.get(String(patient)) ?? null,

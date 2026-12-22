@@ -12,6 +12,7 @@ import UploadRoutes from '../modules/upload/upload.route.js';
 import { PaymentRoutes } from '../modules/payment.routes.js';
 import { WishlistRoutes } from '../modules/wishlist.routes.js';
 import { AiRoutes } from '../modules/ai/ai.routes.js';
+import { MeetRoutes } from '../modules/meet.routes.js';
 
 const router = Router();
 const moduleRoutes = [
@@ -66,6 +67,10 @@ const moduleRoutes = [
   {
     path: '/ai',
     route: AiRoutes,
+  },
+  {
+    path: '/meet',
+    route: MeetRoutes,
   },
 ];
 moduleRoutes.forEach((route) => {

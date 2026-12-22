@@ -9,7 +9,7 @@ const connectDB = async () => {
     }
 
     await mongoose.connect(databaseUrl, {
-      dbName: "careSync",
+      dbName: "MediFlow",
     });
 
     console.log("MongoDB connected successfully");

@@ -72,6 +72,14 @@ const appointmentSchema = new Schema<IAppointment>(
     cancelledAt: {
       type: Date,
     },
+    meetLink: {
+      type: String,
+      default: null,
+    },
+    calendarEventId: {
+      type: String,
+      default: null,
+    },
   },
   {
     timestamps: true,

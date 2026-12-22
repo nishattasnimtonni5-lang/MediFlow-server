@@ -15,6 +15,11 @@ import { Slot } from '../slot/slot.model.js';
 import { withSlotLocks } from '../slot/slot-lock.js';
 import type { InvoiceData, IPayment } from './payment.interface.js';
 import { Payment } from './payment.model.js';
+import {
+  createMeetEvent,
+  getDoctorUserIdByObjectId,
+  isCalendarConfigured,
+} from '../meet/meet.service.js';
 
 const CURRENCY = 'usd'; // Change to 'bdt' if you bill in Bangladeshi Taka
 
@@ -532,6 +537,70 @@ const handleCheckoutCompleted = async (
       });
     } finally {
       await dbSession.endSession();
+    }
+
+    // ── Google Meet link (Online appointments only) ───────────────────────
+    // Run AFTER the transaction so a Meet API failure does not roll back the
+    // confirmed payment.  The appointment is already paid; we simply patch
+    // the meetLink field when possible and log a warning on failure.
+    if (lockedAppointment.status !== 'Cancelled' && isCalendarConfigured()) {
+      try {
+        const confirmedAppt = await Appointment.findById(appointmentId)
+          .select({ mode: 1, date: 1, startTime: 1, endTime: 1, doctor: 1, meetLink: 1 })
+          .lean<{
+            mode: string;
+            date: string;
+            startTime: string;
+            endTime: string;
+            doctor: { toString(): string };
+            meetLink?: string | null;
+          }>();
+
+        if (confirmedAppt?.mode === 'Online') {
+          const doctorUserId = await getDoctorUserIdByObjectId(
+            confirmedAppt.doctor.toString(),
+          );
+          if (doctorUserId) {
+            const patientUser = await mongoose.connection
+              .collection('user')
+              .findOne(
+                { _id: new mongoose.Types.ObjectId(patientId) },
+                { projection: { name: 1 } },
+              ) as { name?: string } | null;
+            const doctorUser = await mongoose.connection
+              .collection('doctors')
+              .findOne(
+                { userId: doctorUserId },
+                { projection: { name: 1 } },
+              ) as { name?: string } | null;
+
+            const meetResult = await createMeetEvent({
+              doctorUserId,
+              patientName: patientUser?.name ?? 'Patient',
+              doctorName: doctorUser?.name ?? 'Doctor',
+              date: confirmedAppt.date,
+              startTime: confirmedAppt.startTime,
+              endTime: confirmedAppt.endTime,
+              appointmentId,
+            });
+
+            if (meetResult) {
+              await Appointment.updateOne(
+                { _id: appointmentId },
+                {
+                  $set: {
+                    meetLink: meetResult.meetLink,
+                    calendarEventId: meetResult.calendarEventId,
+                  },
+                },
+              );
+            }
+          }
+        }
+      } catch (meetErr) {
+        // Non-fatal: payment is confirmed, Meet link generation failed
+        console.error('[payment] Meet link generation failed (non-fatal):', meetErr);
+      }
     }
 
     if (conflictDetected) {
