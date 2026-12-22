@@ -81,6 +81,28 @@ export async function getCalendarAuthUrl(doctorUserId: string): Promise<string> 
 }
 
 /**
+ * Atomically consumes an OAuth state nonce and verifies it belongs to the
+ * currently authenticated doctor.
+ */
+export async function consumeCalendarOAuthState(
+  nonce: string,
+  authenticatedDoctorUserId: string,
+): Promise<string> {
+  const stateRecord = await CalendarOAuthState.findOneAndDelete({
+    nonce,
+    expiresAt: { $gt: new Date() },
+  });
+
+  if (!stateRecord || stateRecord.doctorUserId !== authenticatedDoctorUserId) {
+    throw new Error(
+      'invalid_state: The authorization state is missing, expired, already used, or belongs to another doctor.',
+    );
+  }
+
+  return stateRecord.doctorUserId;
+}
+
+/**
  * Validates the state nonce from the OAuth callback, exchanges the
  * authorization code for tokens, encrypts and stores them, then deletes
  * the nonce (single-use).
@@ -91,20 +113,13 @@ export async function getCalendarAuthUrl(doctorUserId: string): Promise<string> 
 export async function exchangeAndStoreTokens(
   code: string,
   nonce: string,
+  authenticatedDoctorUserId: string,
 ): Promise<void> {
   // ── 1. Validate and consume the nonce atomically ──────────────────────────
-  const stateRecord = await CalendarOAuthState.findOneAndDelete({
+  const doctorUserId = await consumeCalendarOAuthState(
     nonce,
-    expiresAt: { $gt: new Date() },
-  });
-
-  if (!stateRecord) {
-    throw new Error(
-      'invalid_state: The authorization state is missing, expired, or has already been used.',
-    );
-  }
-
-  const doctorUserId = stateRecord.doctorUserId;
+    authenticatedDoctorUserId,
+  );
 
   // ── 2. Exchange code for tokens ───────────────────────────────────────────
   let tokens: import('googleapis').Auth.Credentials;

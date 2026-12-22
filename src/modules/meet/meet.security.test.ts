@@ -14,8 +14,9 @@
  *   6.  Refresh tokens are encrypted at rest (not stored in plaintext).
  *   7.  Encryption round-trip produces the original plaintext.
  *   8.  Tampered ciphertext fails decryption with null, not an exception.
- *   9.  createMeetEvent is idempotent: existing meetLink is returned, no API call.
- *   10. Missing encryption key throws at loadKey time.
+ *   9.  Missing encryption key throws at loadKey time.
+ *   10. createMeetEvent is idempotent: existing meetLink is returned, no API call.
+ *   11. createMeetEvent calls Google when no meetLink exists.
  */
 
 import assert from 'node:assert/strict';
@@ -26,7 +27,7 @@ await mock.module('../../config/env.js', {
   defaultExport: {
     GOOGLE_CALENDAR_CLIENT_ID: 'test-client-id',
     GOOGLE_CALENDAR_CLIENT_SECRET: 'test-client-secret',
-    GOOGLE_CALENDAR_REDIRECT_URI: 'http://localhost:5001/api/v1/meet/callback',
+    GOOGLE_CALENDAR_REDIRECT_URI: 'http://localhost:3000/dashboard/operator/schedule',
     GOOGLE_TOKEN_ENCRYPTION_KEY:
       'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', // 64-char hex = 32 bytes
   },
@@ -108,8 +109,16 @@ await mock.module('googleapis', {
       auth: {
         OAuth2: class MockOAuth2 {
           credentials: Record<string, unknown> = {};
+          constructor(
+            _clientId: string,
+            _clientSecret: string,
+            private readonly redirectUri: string,
+          ) {}
           generateAuthUrl(opts: Record<string, unknown>) {
-            return `https://accounts.google.com/o/oauth2/auth?state=${opts.state}`;
+            const url = new URL('https://accounts.google.com/o/oauth2/auth');
+            url.searchParams.set('state', String(opts.state));
+            url.searchParams.set('redirect_uri', this.redirectUri);
+            return url.toString();
           }
           async getToken(_code: string) {
             return {
@@ -160,24 +169,32 @@ describe('OAuth State Security', () => {
 
   it('1. getCalendarAuthUrl embeds a random nonce, not the userId', async () => {
     const url = await getCalendarAuthUrl('user-abc-123');
-    const stateParam = new URL(url).searchParams.get('state');
+    const authUrl = new URL(url);
+    const stateParam = authUrl.searchParams.get('state');
     assert.ok(stateParam, 'state param must be present');
     // Must be 64-char hex (32-byte random nonce)
     assert.match(stateParam!, /^[0-9a-f]{64}$/, 'state must be a 64-char hex nonce');
     assert.notEqual(stateParam, 'user-abc-123', 'state must NOT equal the userId');
+    assert.equal(
+      authUrl.searchParams.get('redirect_uri'),
+      'http://localhost:3000/dashboard/operator/schedule',
+    );
   });
 
   it('2. Nonce is consumed on first use — cannot be replayed', async () => {
     storedNonces = [];
-    const url = await getCalendarAuthUrl('user-replay-test');
+    const userId = 'user-replay-test';
+    const url = await getCalendarAuthUrl(userId);
     const nonce = new URL(url).searchParams.get('state')!;
 
     // First use — should succeed
-    await assert.doesNotReject(() => exchangeAndStoreTokens('code-ok', nonce));
+    await assert.doesNotReject(() =>
+      exchangeAndStoreTokens('code-ok', nonce, userId),
+    );
 
     // Second use — same nonce must be rejected (deleted after first use)
     await assert.rejects(
-      () => exchangeAndStoreTokens('code-ok', nonce),
+      () => exchangeAndStoreTokens('code-ok', nonce, userId),
       /invalid_state/,
     );
   });
@@ -191,15 +208,39 @@ describe('OAuth State Security', () => {
       expiresAt: new Date(Date.now() - 1000), // 1 second in the past
     });
     await assert.rejects(
-      () => exchangeAndStoreTokens('code-ok', 'expired-nonce-1234'),
+      () =>
+        exchangeAndStoreTokens(
+          'code-ok',
+          'expired-nonce-1234',
+          'user-expired',
+        ),
       /invalid_state/,
     );
   });
 
-  it('4. Unknown nonce is rejected', async () => {
+  it('4. A nonce cannot be used by a different authenticated doctor', async () => {
+    storedNonces = [];
+    const url = await getCalendarAuthUrl('state-owner');
+    const nonce = new URL(url).searchParams.get('state')!;
+    await assert.rejects(
+      () => exchangeAndStoreTokens('code-ok', nonce, 'different-doctor'),
+      /invalid_state/,
+    );
+    await assert.rejects(
+      () => exchangeAndStoreTokens('code-ok', nonce, 'state-owner'),
+      /invalid_state/,
+    );
+  });
+
+  it('5. Unknown nonce is rejected', async () => {
     storedNonces = [];
     await assert.rejects(
-      () => exchangeAndStoreTokens('code-ok', 'completely-unknown-nonce'),
+      () =>
+        exchangeAndStoreTokens(
+          'code-ok',
+          'completely-unknown-nonce',
+          'user-unknown',
+        ),
       /invalid_state/,
     );
   });
@@ -207,13 +248,13 @@ describe('OAuth State Security', () => {
 
 // ═════════════════════════════════════════════════════════════════════════════
 describe('Token Encryption', () => {
-  it('5. Stored refresh token is not plaintext', async () => {
+  it('6. Stored refresh token is not plaintext', async () => {
     storedTokens = [];
     storedNonces = [];
 
     const url = await getCalendarAuthUrl('user-enc-test');
     const nonce = new URL(url).searchParams.get('state')!;
-    await exchangeAndStoreTokens('code-enc', nonce);
+    await exchangeAndStoreTokens('code-enc', nonce, 'user-enc-test');
 
     const stored = storedTokens.find((t) => t.userId === 'user-enc-test');
     assert.ok(stored, 'token record must exist');
@@ -224,7 +265,7 @@ describe('Token Encryption', () => {
     );
   });
 
-  it('6. encrypt/decrypt round-trip', () => {
+  it('7. encrypt/decrypt round-trip', () => {
     const original = 'ya29.some_refresh_token_value';
     const ciphertext = encrypt(original);
     assert.notEqual(ciphertext, original);
@@ -232,7 +273,7 @@ describe('Token Encryption', () => {
     assert.equal(decrypted, original);
   });
 
-  it('7. Tampered ciphertext decrypts to null, not an exception', () => {
+  it('8. Tampered ciphertext decrypts to null, not an exception', () => {
     const ciphertext = encrypt('secret_value');
     const buf = Buffer.from(ciphertext, 'base64url');
     // Flip a byte in the ciphertext body (after the 12-byte IV)
@@ -242,7 +283,7 @@ describe('Token Encryption', () => {
     assert.equal(result, null, 'tampered ciphertext must return null');
   });
 
-  it('8. Missing encryption key throws descriptively', () => {
+  it('9. Missing encryption key throws descriptively', () => {
     const saved = process.env.GOOGLE_TOKEN_ENCRYPTION_KEY;
     delete process.env.GOOGLE_TOKEN_ENCRYPTION_KEY;
     // We cannot re-import because the module is cached, so we directly test
@@ -255,7 +296,7 @@ describe('Token Encryption', () => {
 
 // ═════════════════════════════════════════════════════════════════════════════
 describe('createMeetEvent Idempotency', () => {
-  it('9. Returns existing meetLink without calling Google API when already set', async () => {
+  it('10. Returns existing meetLink without calling Google API when already set', async () => {
     storedTokens = [];
     storedNonces = [];
     calendarInsertCalled = false;
@@ -289,7 +330,7 @@ describe('createMeetEvent Idempotency', () => {
     mockMeetLink = null;
   });
 
-  it('10. Calls Google API and returns new link when meetLink is null', async () => {
+  it('11. Calls Google API and returns new link when meetLink is null', async () => {
     storedTokens = [];
     storedNonces = [];
     calendarInsertCalled = false;

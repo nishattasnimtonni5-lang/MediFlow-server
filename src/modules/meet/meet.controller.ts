@@ -1,10 +1,10 @@
-import type { Request, RequestHandler, Response } from 'express';
+import type { RequestHandler } from 'express';
 import catchAsync from '../../utils/catchAsync.js';
 import sendResponse from '../../utils/sendResponse.js';
 import AppError from '../../errors/AppError.js';
-import env from '../../config/env.js';
 import { getRequestDoctor } from '../../middlewares/requireDoctor.js';
 import {
+  consumeCalendarOAuthState,
   exchangeAndStoreTokens,
   getCalendarAuthUrl,
   isDoctorCalendarConnected,
@@ -69,53 +69,67 @@ export const getConnectionStatus: RequestHandler = catchAsync(async (req, res) =
 });
 
 /**
- * GET /api/v1/meet/callback  (public — Google redirects here)
- *
- * Validates the state nonce, exchanges the authorization code, stores
- * encrypted tokens, then redirects the doctor back to the schedule page.
- *
- * Raw Google errors are NEVER forwarded to the redirect URL.
- * Only whitelisted error codes are appended as query parameters.
+ * POST /api/v1/meet/exchange
+ * Authenticated frontend callback submits the authorization response here.
  */
-export const handleCallback = async (
-  req: Request,
-  res: Response,
-): Promise<void> => {
-  const code =
-    typeof req.query.code === 'string' ? req.query.code.trim() : '';
-  const nonce =
-    typeof req.query.state === 'string' ? req.query.state.trim() : '';
-  const googleError =
-    typeof req.query.error === 'string' ? req.query.error : '';
+export const exchangeCalendarAuthorizationCode: RequestHandler = catchAsync(
+  async (req, res) => {
+    const doctor = getRequestDoctor(req);
+    if (!doctor.userId) {
+      throw new AppError(400, 'Doctor profile does not have an associated user account');
+    }
+    const code =
+      typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+    const nonce =
+      typeof req.body?.state === 'string' ? req.body.state.trim() : '';
+    const googleError =
+      typeof req.body?.error === 'string' ? req.body.error : '';
 
-  const redirectBase = `${env.CLIENT_URL}/dashboard/operator/schedule`;
+    if (!nonce) {
+      throw new AppError(400, 'invalid_state');
+    }
 
-  // Google returned an error (e.g. user clicked "Deny")
-  if (googleError) {
-    const code = googleError === 'access_denied' ? 'access_denied' : 'authorization_failed';
-    res.redirect(
-      `${redirectBase}?calendar_connected=false&error=${encodeURIComponent(code)}`,
-    );
-    return;
-  }
+    if (googleError || !code) {
+      try {
+        await consumeCalendarOAuthState(nonce, doctor.userId);
+      } catch (err) {
+        const rawMessage = err instanceof Error ? err.message : '';
+        const safeCode = safeErrorCode(rawMessage);
+        if (safeCode === 'invalid_state') {
+          throw new AppError(400, safeCode);
+        }
+        console.error('[meet] OAuth state validation failed:', err);
+        throw new AppError(502, 'authorization_failed');
+      }
 
-  if (!code || !nonce) {
-    res.redirect(
-      `${redirectBase}?calendar_connected=false&error=missing_code`,
-    );
-    return;
-  }
+      throw new AppError(
+        400,
+        googleError
+          ? googleError === 'access_denied'
+            ? 'access_denied'
+            : 'authorization_failed'
+          : 'missing_code',
+      );
+    }
 
-  try {
-    await exchangeAndStoreTokens(code, nonce);
-    res.redirect(`${redirectBase}?calendar_connected=true`);
-  } catch (err) {
-    // Log full error server-side; send only a safe code to the browser
-    console.error('[meet] callback error (not forwarded to browser):', err);
-    const rawMessage = err instanceof Error ? err.message : '';
-    const safeCode = safeErrorCode(rawMessage);
-    res.redirect(
-      `${redirectBase}?calendar_connected=false&error=${encodeURIComponent(safeCode)}`,
-    );
-  }
-};
+    try {
+      await exchangeAndStoreTokens(code, nonce, doctor.userId);
+    } catch (err) {
+      console.error('[meet] callback exchange failed:', err);
+      const rawMessage = err instanceof Error ? err.message : '';
+      const safeCode = safeErrorCode(rawMessage);
+      const statusCode =
+        safeCode === 'invalid_state' || safeCode === 'no_refresh_token'
+          ? 400
+          : 502;
+      throw new AppError(statusCode, safeCode);
+    }
+
+    sendResponse(res, {
+      statusCode: 200,
+      success: true,
+      message: 'Google Calendar connected',
+      data: { connected: true },
+    });
+  },
+);

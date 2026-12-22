@@ -86,7 +86,7 @@ const env: EnvConfig = {
   GOOGLE_CALENDAR_CLIENT_SECRET: process.env.GOOGLE_CALENDAR_CLIENT_SECRET?.trim() ?? '',
   GOOGLE_CALENDAR_REDIRECT_URI:
     process.env.GOOGLE_CALENDAR_REDIRECT_URI?.trim() ||
-    'http://localhost:5001/api/v1/meet/callback',
+    'http://localhost:3000/dashboard/operator/schedule',
   GOOGLE_TOKEN_ENCRYPTION_KEY:
     process.env.GOOGLE_TOKEN_ENCRYPTION_KEY?.trim() ?? '',
 };
