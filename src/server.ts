@@ -25,4 +25,7 @@ const startServer = async () => {
   process.on('SIGINT', () => shutdown('SIGINT'));
 };
 
-startServer();
+void startServer().catch((error: unknown) => {
+  console.error("Server startup failed:", error);
+  process.exit(1);
+});

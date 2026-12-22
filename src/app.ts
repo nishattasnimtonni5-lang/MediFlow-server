@@ -6,6 +6,7 @@ import { AuthRoutes } from './modules/auth.routes.js';
 import globalErrorHandler from './middlewares/globalErrorHandler.js';
 import env from './config/env.js';
 import { handleWebhook } from './modules/payment/payment.controller.js';
+import connectDB from './config/db.js';
 
 const allowedOrigins = env.CLIENT_URL.split(',')
   .map((origin) => origin.trim().replace(/\/+$/, ''))
@@ -25,6 +26,15 @@ app.use(
     credentials: true,
   }),
 );
+
+app.use('/api', async (_req, _res, next) => {
+  try {
+    await connectDB();
+    next();
+  } catch (error) {
+    next(error);
+  }
+});
 
 /**
  * Stripe webhook MUST receive the raw Buffer before express.json() runs.

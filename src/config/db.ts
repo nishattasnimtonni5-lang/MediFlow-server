@@ -1,21 +1,37 @@
 import mongoose from "mongoose";
 
-const connectDB = async () => {
-  try {
-    const databaseUrl = process.env.DATABASE_URL;
+let connectionPromise: Promise<typeof mongoose> | undefined;
 
-    if (!databaseUrl) {
-      throw new Error("DATABASE_URL is not defined");
-    }
+const connectDB = async (): Promise<typeof mongoose> => {
+  if (mongoose.connection.readyState === 1) {
+    return mongoose;
+  }
 
-    await mongoose.connect(databaseUrl, {
+  if (connectionPromise) {
+    return connectionPromise;
+  }
+
+  const databaseUrl = process.env.DATABASE_URL;
+  if (!databaseUrl) {
+    throw new Error("DATABASE_URL is not defined");
+  }
+
+  const pendingConnection = mongoose
+    .connect(databaseUrl, {
       dbName: "MediFlow",
+    })
+    .then(() => {
+      console.log("MongoDB connected successfully");
+      return mongoose;
     });
 
-    console.log("MongoDB connected successfully");
-  } catch (error) {
-    console.error("MongoDB connection failed:", error);
-    process.exit(1);
+  connectionPromise = pendingConnection;
+  try {
+    return await pendingConnection;
+  } finally {
+    if (connectionPromise === pendingConnection) {
+      connectionPromise = undefined;
+    }
   }
 };
 
