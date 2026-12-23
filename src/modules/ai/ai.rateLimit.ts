@@ -1,6 +1,5 @@
 import type { RequestHandler } from 'express';
 import AppError from '../../errors/AppError.js';
-import { getRequestPatient } from '../../middlewares/requirePatient.js';
 
 const WINDOW_MS = 10 * 60 * 1000;
 const MAX_REQUESTS = 20;
@@ -33,17 +32,24 @@ const enforceMaxEntries = (): void => {
 
 export const aiChatRateLimit: RequestHandler = (req, res, next) => {
   try {
-    const patient = getRequestPatient(req);
+    const requesterId = req.patient
+      ? `patient:${req.patient.id}`
+      : req.doctor
+        ? `doctor:${req.doctor._id.toString()}`
+        : null;
+    if (!requesterId) {
+      throw new AppError(401, 'Authentication required');
+    }
     const now = Date.now();
 
     if (store.size > MAX_ENTRIES / 2) {
       pruneExpired(now);
     }
 
-    let entry = store.get(patient.id);
+    let entry = store.get(requesterId);
     if (!entry || entry.resetAt <= now) {
       entry = { count: 0, resetAt: now + WINDOW_MS };
-      store.set(patient.id, entry);
+      store.set(requesterId, entry);
     }
 
     entry.count += 1;
