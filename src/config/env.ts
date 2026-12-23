@@ -23,7 +23,7 @@ interface EnvConfig {
    * before Gemini credentials are configured.
    */
   GEMINI_API_KEY: string;
-  /** Gemini model name (for example gemini-2.5-flash). */
+  /** Gemini model name (for example gemini-3.5-flash-lite). */
   GEMINI_MODEL: string;
   /** Request timeout in milliseconds for Gemini calls. */
   GEMINI_TIMEOUT_MS: number;
@@ -75,7 +75,7 @@ const env: EnvConfig = {
   STRIPE_SECRET_KEY: requireEnv('STRIPE_SECRET_KEY'),
   STRIPE_WEBHOOK_SECRET: process.env.STRIPE_WEBHOOK_SECRET?.trim() ?? '',
   GEMINI_API_KEY: process.env.GEMINI_API_KEY?.trim() ?? '',
-  GEMINI_MODEL: process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash',
+  GEMINI_MODEL: process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite',
   GEMINI_TIMEOUT_MS: parsePositiveInteger(
     'GEMINI_TIMEOUT_MS',
     30000,

@@ -41,6 +41,13 @@ let mockInteractionResult: (() => Promise<unknown>) = async () => ({
     requiresUrgentAttention: false,
   }),
 });
+let mockGenerateContentResult: (() => Promise<unknown>) = async () => ({
+  text: JSON.stringify({
+    assistantMessage: 'Fallback response.',
+    recommendedDepartment: null,
+    requiresUrgentAttention: false,
+  }),
+});
 
 /** Specializations returned by doctorService.getVerifiedSpecializations(). */
 let mockSpecializations: string[] = ['Cardiology', 'Pediatrics'];
@@ -51,6 +58,7 @@ let mockDoctors: unknown[] = [{ _id: 'doc1', name: 'Dr. Test' }];
 /** The captured params passed to the last interactions.create() call. */
 let capturedParams: unknown = null;
 let capturedOptions: unknown = null;
+let capturedGenerateContentParams: unknown = null;
 
 // ─── Module mocks (must be set up before first import of the target module) ─
 
@@ -62,6 +70,12 @@ await mock.module('@google/genai', {
           capturedParams = params;
           capturedOptions = options;
           return mockInteractionResult();
+        },
+      };
+      models = {
+        generateContent: async (params: unknown) => {
+          capturedGenerateContentParams = params;
+          return mockGenerateContentResult();
         },
       };
     },
@@ -89,7 +103,7 @@ await mock.module('@google/genai', {
 await mock.module('../../config/env.js', {
   defaultExport: {
     GEMINI_API_KEY: 'test-api-key',
-    GEMINI_MODEL: 'gemini-2.5-flash',
+    GEMINI_MODEL: 'gemini-3.5-flash-lite',
     GEMINI_TIMEOUT_MS: 5000,
     PORT: 5000,
     NODE_ENV: 'test',
@@ -113,6 +127,7 @@ await mock.module('../doctor/doctor.service.js', {
 
 // ─── Import the real service AFTER mocks are registered ────────────────────
 const { aiService } = await import('./ai.service.js');
+const { default: env } = await import('../../config/env.js');
 const { ApiError, ContinuationInterruptedError } = await import(
   '@google/genai'
 );
@@ -155,9 +170,17 @@ const makeThrow = (err: unknown): (() => Promise<unknown>) => {
 beforeEach(() => {
   capturedParams = null;
   capturedOptions = null;
+  capturedGenerateContentParams = null;
   mockSpecializations = ['Cardiology', 'Pediatrics'];
   mockDoctors = [{ _id: 'doc1', name: 'Dr. Test' }];
   mockInteractionResult = makeOkResponse('Default response.', null, false);
+  mockGenerateContentResult = async () => ({
+    text: JSON.stringify({
+      assistantMessage: 'Fallback response.',
+      recommendedDepartment: null,
+      requiresUrgentAttention: false,
+    }),
+  });
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -180,7 +203,7 @@ describe('request construction', () => {
   it('passes the configured model name', async () => {
     await aiService.chat([{ role: 'user', content: 'Hello' }]);
     const p = capturedParams as Record<string, unknown>;
-    assert.equal(p.model, 'gemini-2.5-flash');
+    assert.equal(p.model, 'gemini-3.5-flash-lite');
   });
 
   it('passes system_instruction as a non-empty string', async () => {
@@ -232,6 +255,39 @@ describe('request construction', () => {
     await aiService.chat([{ role: 'user', content: 'Hello' }]);
     const opts = capturedOptions as Record<string, unknown>;
     assert.equal(opts.timeout_ms, 5000);
+  });
+});
+
+describe('GenerateContent fallback', () => {
+  it('uses GenerateContent when Interactions returns a 404', async () => {
+    mockInteractionResult = makeThrow(
+      Object.assign(new Error('Interactions API resource not found'), {
+        name: 'NotFoundError',
+        status: 404,
+      }),
+    );
+
+    const result = await aiService.chat([
+      { role: 'user', content: 'Hello' },
+      { role: 'assistant', content: 'Previous reply.' },
+      { role: 'user', content: 'Follow-up' },
+    ]);
+
+    assert.equal(result.assistantMessage, 'Fallback response.');
+    const params = capturedGenerateContentParams as Record<string, unknown>;
+    assert.equal(params.model, 'gemini-3.5-flash-lite');
+    assert.deepEqual(params.contents, [
+      { role: 'user', parts: [{ text: 'Hello' }] },
+      { role: 'model', parts: [{ text: 'Previous reply.' }] },
+      { role: 'user', parts: [{ text: 'Follow-up' }] },
+    ]);
+    const config = params.config as Record<string, unknown>;
+    assert.equal(config.responseMimeType, 'application/json');
+    assert.equal(
+      (config.httpOptions as Record<string, unknown>).timeout,
+      5000,
+    );
+    assert.ok(config.responseJsonSchema);
   });
 });
 
@@ -497,6 +553,27 @@ describe('upstream error handling', () => {
     );
   });
 
+  it('includes the upstream status in development errors', async () => {
+    const previousNodeEnv = env.NODE_ENV;
+    env.NODE_ENV = 'development';
+    mockInteractionResult = makeThrow(
+      new ApiError({ message: 'unauthorized', status: 401 }),
+    );
+
+    try {
+      await assert.rejects(
+        () => aiService.chat([{ role: 'user', content: 'Hello' }]),
+        (err: unknown) => {
+          assert.equal((err as { statusCode: number }).statusCode, 503);
+          assert.match((err as Error).message, /\[HTTP 401, ApiError, unauthorized\]/);
+          return true;
+        },
+      );
+    } finally {
+      env.NODE_ENV = previousNodeEnv;
+    }
+  });
+
   it('maps ApiError 403 to AppError 503', async () => {
     mockInteractionResult = makeThrow(new ApiError({ message: 'forbidden', status: 403 }));
     await assert.rejects(
@@ -506,6 +583,38 @@ describe('upstream error handling', () => {
         return true;
       },
     );
+  });
+
+  it('logs provider error details without exposing API keys', async () => {
+    const apiKey = `AQ.${'a'.repeat(32)}`;
+    const loggedArgs: unknown[][] = [];
+    const originalConsoleError = console.error;
+    console.error = (...args: Parameters<typeof console.error>) => {
+      loggedArgs.push(args);
+    };
+    mockInteractionResult = makeThrow(
+      new ApiError({
+        message: `Authorization failed for ${apiKey}`,
+        status: 403,
+      }),
+    );
+
+    try {
+      await assert.rejects(
+        () => aiService.chat([{ role: 'user', content: 'Hello' }]),
+        (err: unknown) => {
+          assert.equal((err as { statusCode: number }).statusCode, 503);
+          return true;
+        },
+      );
+    } finally {
+      console.error = originalConsoleError;
+    }
+
+    const details = loggedArgs[0][1] as Record<string, unknown>;
+    assert.equal(details.status, 403);
+    assert.equal(details.message, 'Authorization failed for [redacted]');
+    assert.equal((details.message as string).includes(apiKey), false);
   });
 
   it('maps ApiError 500 to AppError 503', async () => {
@@ -557,6 +666,65 @@ describe('upstream error handling', () => {
         return true;
       },
     );
+  });
+
+  it('includes a safe network diagnostic in development errors', async () => {
+    const previousNodeEnv = env.NODE_ENV;
+    env.NODE_ENV = 'development';
+    const cause = Object.assign(new Error('connection reset'), {
+      code: 'ECONNRESET',
+    });
+    mockInteractionResult = makeThrow(
+      new Error('fetch failed', { cause }),
+    );
+
+    try {
+      await assert.rejects(
+        () => aiService.chat([{ role: 'user', content: 'Hello' }]),
+        (err: unknown) => {
+          assert.equal((err as { statusCode: number }).statusCode, 503);
+          assert.match(
+            (err as Error).message,
+            /\[ECONNRESET, fetch failed\]/,
+          );
+          return true;
+        },
+      );
+    } finally {
+      env.NODE_ENV = previousNodeEnv;
+    }
+  });
+
+  it('includes a redacted provider message in development diagnostics', async () => {
+    const previousNodeEnv = env.NODE_ENV;
+    env.NODE_ENV = 'development';
+    const apiKey = `AQ.${'b'.repeat(32)}`;
+    mockInteractionResult = makeThrow(
+      Object.assign(new Error('Interactions endpoint not found'), {
+        name: 'NotFoundError',
+        status: 404,
+      }),
+    );
+    mockGenerateContentResult = makeThrow(
+      new ApiError({
+        message: `Model not found for ${apiKey}`,
+        status: 404,
+      }),
+    );
+
+    try {
+      await assert.rejects(
+        () => aiService.chat([{ role: 'user', content: 'Hello' }]),
+        (err: unknown) => {
+          const message = (err as Error).message;
+          assert.match(message, /\[HTTP 404, ApiError, Model not found for \[redacted\]\]/);
+          assert.equal(message.includes(apiKey), false);
+          return true;
+        },
+      );
+    } finally {
+      env.NODE_ENV = previousNodeEnv;
+    }
   });
 });
 

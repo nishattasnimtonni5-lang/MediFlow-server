@@ -1,4 +1,4 @@
-import { GoogleGenAI, ApiError, ContinuationInterruptedError } from '@google/genai';
+import { GoogleGenAI, ContinuationInterruptedError } from '@google/genai';
 import type { Interactions } from '@google/genai';
 import env from '../../config/env.js';
 import AppError from '../../errors/AppError.js';
@@ -24,27 +24,90 @@ const isRecord = (value: unknown): value is Record<string, unknown> => {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 };
 
+const getErrorStatus = (error: unknown): number | undefined => {
+  return isRecord(error) && typeof error.status === 'number'
+    ? error.status
+    : undefined;
+};
+
+const sanitizeErrorMessage = (message: string): string => {
+  return message
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, '[redacted]')
+    .replace(/\bAQ\.[0-9A-Za-z_-]{20,}\b/g, '[redacted]')
+    .slice(0, 500);
+};
+
+const getErrorLogDetails = (error: unknown): Record<string, unknown> => {
+  if (!(error instanceof Error)) {
+    return { name: 'UnknownError' };
+  }
+
+  const cause = error.cause;
+  const details: Record<string, unknown> = {
+    name: error.name,
+    message: sanitizeErrorMessage(error.message),
+  };
+
+  if (cause instanceof Error) {
+    details.causeName = cause.name;
+    details.causeMessage = sanitizeErrorMessage(cause.message);
+  }
+  if (isRecord(cause) && typeof cause.code === 'string') {
+    details.causeCode = cause.code;
+  }
+
+  return details;
+};
+
+const getDevelopmentDiagnostic = (
+  error: unknown,
+  status?: number,
+): string => {
+  if (env.NODE_ENV !== 'development') {
+    return '';
+  }
+
+  const details = getErrorLogDetails(error);
+  const causeCode = details.causeCode;
+  const responseStatus = status ?? getErrorStatus(error);
+  const errorName =
+    error instanceof Error ? error.name : 'UnknownError';
+  const errorMessage =
+    error instanceof Error ? sanitizeErrorMessage(error.message) : undefined;
+  const diagnostic = [
+    responseStatus === undefined ? undefined : `HTTP ${responseStatus}`,
+    typeof causeCode === 'string' ? causeCode : errorName,
+    errorMessage,
+  ]
+    .filter(Boolean)
+    .join(', ');
+
+  return diagnostic ? ` [${diagnostic}]` : '';
+};
+
 /**
- * Build the JSON schema passed as `response_format.schema` to the
- * Interactions API.  Uses plain JSON Schema (the schema field on
- * TextResponseFormat_2 accepts `{ [k: string]: any }`).
+ * Build the JSON schema used by both Gemini APIs.
  */
-const buildResponseSchema = (specializations: string[]): Record<string, unknown> => {
-  const recommendedDepartment: Record<string, unknown> =
+const buildResponseSchema = (
+  specializations: string[],
+  useJsonSchemaUnion = false,
+): Record<string, unknown> => {
+  const departmentDescription =
     specializations.length > 0
+      ? 'The most appropriate available medical department for the concern, or null when no listed department fits.'
+      : 'No verified departments are available; return null unless a department is clearly needed.';
+  const departmentStringSchema: Record<string, unknown> = {
+    type: 'string',
+    description: departmentDescription,
+    ...(specializations.length > 0 ? { enum: specializations } : {}),
+  };
+  const recommendedDepartment: Record<string, unknown> =
+    useJsonSchemaUnion
       ? {
-          type: 'string',
-          nullable: true,
-          description:
-            'The most appropriate available medical department for the concern, or null when no listed department fits.',
-          enum: specializations,
+          anyOf: [departmentStringSchema, { type: 'null' }],
+          description: departmentDescription,
         }
-      : {
-          type: 'string',
-          nullable: true,
-          description:
-            'No verified departments are available; return null unless a department is clearly needed.',
-        };
+      : { ...departmentStringSchema, nullable: true };
 
   return {
     type: 'object',
@@ -129,25 +192,53 @@ const requestGemini = async (
   };
 
   try {
-    const interaction = await ai.interactions.create(params, {
-      timeout_ms: env.GEMINI_TIMEOUT_MS,
-    });
-
-    // Guard non-successful statuses.
-    if (
-      interaction.status !== 'completed' &&
-      interaction.status !== 'requires_continuation'
-    ) {
-      console.error('[ai] Gemini interaction non-completed status', {
-        status: interaction.status,
+    let text: string | undefined;
+    try {
+      const interaction = await ai.interactions.create(params, {
+        timeout_ms: env.GEMINI_TIMEOUT_MS,
       });
-      throw new AppError(
-        502,
-        'AI health assistant returned an incomplete response. Please try again.',
+
+      if (
+        interaction.status !== 'completed' &&
+        interaction.status !== 'requires_continuation'
+      ) {
+        console.error('[ai] Gemini interaction non-completed status', {
+          status: interaction.status,
+        });
+        throw new AppError(
+          502,
+          'AI health assistant returned an incomplete response. Please try again.',
+        );
+      }
+
+      text = interaction.output_text;
+    } catch (error: unknown) {
+      if (getErrorStatus(error) !== 404) {
+        throw error;
+      }
+
+      console.warn(
+        '[ai] Gemini Interactions API returned 404; retrying with generateContent',
+        getErrorLogDetails(error),
       );
+      const response = await ai.models.generateContent({
+        model: env.GEMINI_MODEL,
+        contents: messages.map((message) => ({
+          role: message.role === 'assistant' ? ('model' as const) : ('user' as const),
+          parts: [{ text: message.content }],
+        })),
+        config: {
+          systemInstruction: buildSystemPrompt(specializations),
+          maxOutputTokens: MAX_OUTPUT_TOKENS,
+          temperature: 0.2,
+          responseMimeType: 'application/json',
+          responseJsonSchema: buildResponseSchema(specializations, true),
+          httpOptions: { timeout: env.GEMINI_TIMEOUT_MS },
+        },
+      });
+      text = response.text;
     }
 
-    const text = interaction.output_text;
     if (!text || text.trim().length === 0) {
       throw new AppError(
         502,
@@ -169,33 +260,41 @@ const requestGemini = async (
       );
     }
 
-    // HTTP errors surfaced by the SDK.
-    if (error instanceof ApiError) {
-      const status = error.status;
+    const status = getErrorStatus(error);
+    if (status !== undefined) {
       if (status === 429) {
         throw new AppError(
           503,
-          'AI health assistant is temporarily busy. Please try again shortly.',
+          `AI health assistant is temporarily busy. Please try again shortly.${getDevelopmentDiagnostic(error, status)}`,
         );
       }
       if (status === 400 || status === 401 || status === 403 || status === 404) {
-        console.error('[ai] Gemini request rejected', { status });
+        console.error('[ai] Gemini request rejected', {
+          status,
+          ...getErrorLogDetails(error),
+        });
         throw new AppError(
           503,
-          'AI health assistant is temporarily unavailable.',
+          `AI health assistant is temporarily unavailable.${getDevelopmentDiagnostic(error, status)}`,
         );
       }
       if (status >= 500) {
-        console.error('[ai] Gemini upstream error', { status });
+        console.error('[ai] Gemini upstream error', {
+          status,
+          ...getErrorLogDetails(error),
+        });
         throw new AppError(
           503,
-          'AI health assistant is temporarily unavailable. Please try again later.',
+          `AI health assistant is temporarily unavailable. Please try again later.${getDevelopmentDiagnostic(error, status)}`,
         );
       }
-      console.error('[ai] Gemini API error', { status });
+      console.error('[ai] Gemini API error', {
+        status,
+        ...getErrorLogDetails(error),
+      });
       throw new AppError(
         503,
-        'AI health assistant is currently unreachable. Please try again later.',
+        `AI health assistant is currently unreachable. Please try again later.${getDevelopmentDiagnostic(error, status)}`,
       );
     }
 
@@ -215,10 +314,10 @@ const requestGemini = async (
           'AI health assistant timed out. Please try again.',
         );
       }
-      console.error('[ai] Gemini request failed', { message: msg });
+      console.error('[ai] Gemini request failed', getErrorLogDetails(error));
       throw new AppError(
         503,
-        'AI health assistant is currently unreachable. Please try again later.',
+        `AI health assistant is currently unreachable. Please try again later.${getDevelopmentDiagnostic(error)}`,
       );
     }
 
