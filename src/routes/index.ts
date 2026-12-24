@@ -13,6 +13,12 @@ import { PaymentRoutes } from '../modules/payment.routes.js';
 import { WishlistRoutes } from '../modules/wishlist.routes.js';
 import { AiRoutes } from '../modules/ai/ai.routes.js';
 import { MeetRoutes } from '../modules/meet.routes.js';
+import { DoctorAvailabilityRoutes } from '../modules/doctor/doctor-availability.routes.js';
+import { BloodDonorRoutes } from '../modules/blood-donor.routes.js';
+import {
+  DoctorLiveQueueRoutes,
+  PatientQueueRoutes,
+} from '../modules/hospital-queue.routes.js';
 
 const router = Router();
 const moduleRoutes = [
@@ -71,6 +77,22 @@ const moduleRoutes = [
   {
     path: '/meet',
     route: MeetRoutes,
+  },
+  {
+    path: '/doctor/availability',
+    route: DoctorAvailabilityRoutes,
+  },
+  {
+    path: '/blood-donors',
+    route: BloodDonorRoutes,
+  },
+  {
+    path: '/queue',
+    route: PatientQueueRoutes,
+  },
+  {
+    path: '/doctor/live-queue',
+    route: DoctorLiveQueueRoutes,
   },
 ];
 moduleRoutes.forEach((route) => {

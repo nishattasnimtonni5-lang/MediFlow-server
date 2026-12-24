@@ -1,6 +1,9 @@
 
 import { Schema, model } from 'mongoose';
-import type { IDoctor } from './doctor.interface.js';
+import {
+  DOCTOR_AVAILABILITY_STATUSES,
+  type IDoctor,
+} from './doctor.interface.js';
 
 const doctorSchema = new Schema<IDoctor>(
   {
@@ -47,6 +50,11 @@ const doctorSchema = new Schema<IDoctor>(
       required: true,
       trim: true,
     },
+    city: {
+      type: String,
+      default: '',
+      trim: true,
+    },
     consultationFee: {
       type: Number,
       required: true,
@@ -88,6 +96,15 @@ const doctorSchema = new Schema<IDoctor>(
     isSuspended: {
       type: Boolean,
       default: false,
+    },
+    availabilityStatus: {
+      type: String,
+      enum: DOCTOR_AVAILABILITY_STATUSES,
+      default: 'Offline',
+      required: true,
+    },
+    availabilityUpdatedAt: {
+      type: Date,
     },
   },
   {

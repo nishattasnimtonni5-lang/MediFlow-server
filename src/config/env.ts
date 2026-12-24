@@ -38,6 +38,8 @@ interface EnvConfig {
    * Generate with: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
    */
   GOOGLE_TOKEN_ENCRYPTION_KEY: string;
+  /** Default average consultation time in minutes used for queue wait estimates */
+  QUEUE_AVERAGE_CONSULTATION_MINUTES: number;
 }
 
 const requireEnv = (name: string): string => {
@@ -89,6 +91,12 @@ const env: EnvConfig = {
     'http://localhost:3000/dashboard/operator/schedule',
   GOOGLE_TOKEN_ENCRYPTION_KEY:
     process.env.GOOGLE_TOKEN_ENCRYPTION_KEY?.trim() ?? '',
+  QUEUE_AVERAGE_CONSULTATION_MINUTES: parsePositiveInteger(
+    'QUEUE_AVERAGE_CONSULTATION_MINUTES',
+    10,
+    1,
+    240,
+  ),
 };
 
 // ── Startup warnings for optional-but-important configuration ────────────────

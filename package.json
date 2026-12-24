@@ -9,7 +9,7 @@
     "start": "node dist/server.js",
     "type-check": "tsc --noEmit",
     "test:meet": "node --experimental-test-module-mocks --test --import tsx/esm src/modules/meet/meet.security.test.ts",
-    "test:all": "node --experimental-test-module-mocks --test --import tsx/esm src/config/db.test.ts src/modules/ai/ai.service.test.ts src/modules/meet/meet.security.test.ts"
+    "test:all": "node --experimental-test-module-mocks --test --import tsx/esm src/config/db.test.ts src/modules/ai/ai.service.test.ts src/modules/meet/meet.security.test.ts src/modules/blood-donor/blood-donor.validation.test.ts src/modules/hospital-queue/queue.logic.test.ts src/modules/hospital-queue/queue.validation.test.ts src/modules/hospital-queue/queue.model.test.ts"
   },
   "keywords": [],
   "type": "module",

@@ -1,9 +1,14 @@
 import type { QueryFilter, SortOrder, Types } from 'mongoose';
+import AppError from '../../errors/AppError.js';
 import { Appointment } from '../appointment/appointment.model.js';
 import {
   APPOINTMENT_STATUSES,
   type AppointmentStatus,
 } from '../appointment/appointment.interface.js';
+import {
+  DOCTOR_AVAILABILITY_STATUSES,
+  type DoctorAvailabilityStatus,
+} from './doctor.interface.js';
 import type {
   DoctorAnalyticsResponse,
   DoctorAppointmentStatusCounts,
@@ -54,7 +59,7 @@ const getFeaturedDoctors = async (limit = 6): Promise<IDoctor[]> => {
 };
 
 const PUBLIC_DOCTOR_FIELDS =
-  'doctorId name specialization qualification experienceYears hospital consultationFee profileImage bio rating reviewCount isVerified isFeatured';
+  'doctorId name specialization qualification experienceYears hospital city consultationFee profileImage bio rating reviewCount isVerified isFeatured availabilityStatus';
 
 const escapeRegex = (value: string): string => {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -77,10 +82,14 @@ const searchDoctors = async (
   }
 
   if (params.location) {
-    filter.hospital = {
+    const locationRegex = {
       $regex: escapeRegex(params.location),
       $options: 'i',
     };
+    filter.$or = [
+      { city: locationRegex },
+      { hospital: locationRegex },
+    ];
   }
 
   if (params.minFee !== undefined || params.maxFee !== undefined) {
@@ -348,10 +357,33 @@ const getVerifiedDoctorsByDepartment = async (
     .lean<PublicDoctor[]>();
 };
 
+const updateAvailabilityStatus = async (
+  doctorId: Types.ObjectId,
+  status: DoctorAvailabilityStatus,
+): Promise<IDoctor> => {
+  const updated = await Doctor.findByIdAndUpdate(
+    doctorId,
+    {
+      $set: {
+        availabilityStatus: status,
+        availabilityUpdatedAt: new Date(),
+      },
+    },
+    { new: true, runValidators: true },
+  ).lean<IDoctor>();
+
+  if (!updated) {
+    throw new AppError(404, 'Doctor not found');
+  }
+
+  return updated;
+};
+
 export const doctorService = {
   getFeaturedDoctors,
   searchDoctors,
   getAnalytics,
   getVerifiedSpecializations,
   getVerifiedDoctorsByDepartment,
+  updateAvailabilityStatus,
 };

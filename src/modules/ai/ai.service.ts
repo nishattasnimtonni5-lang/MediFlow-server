@@ -24,10 +24,33 @@ const isRecord = (value: unknown): value is Record<string, unknown> => {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 };
 
-const getErrorStatus = (error: unknown): number | undefined => {
-  return isRecord(error) && typeof error.status === 'number'
-    ? error.status
+const getNumericStatus = (value: unknown): number | undefined => {
+  return typeof value === 'number' && Number.isInteger(value)
+    ? value
     : undefined;
+};
+
+const getErrorStatus = (error: unknown): number | undefined => {
+  if (!isRecord(error)) {
+    return undefined;
+  }
+
+  const direct =
+    getNumericStatus(error.status) ??
+    getNumericStatus(error.statusCode) ??
+    getNumericStatus(error.httpStatus);
+  if (direct !== undefined) {
+    return direct;
+  }
+
+  if (isRecord(error.response)) {
+    return (
+      getNumericStatus(error.response.status) ??
+      getNumericStatus(error.response.statusCode)
+    );
+  }
+
+  return undefined;
 };
 
 const sanitizeErrorMessage = (message: string): string => {
@@ -90,7 +113,6 @@ const getDevelopmentDiagnostic = (
  */
 const buildResponseSchema = (
   specializations: string[],
-  useJsonSchemaUnion = false,
 ): Record<string, unknown> => {
   const departmentDescription =
     specializations.length > 0
@@ -98,16 +120,12 @@ const buildResponseSchema = (
       : 'No verified departments are available; return null unless a department is clearly needed.';
   const departmentStringSchema: Record<string, unknown> = {
     type: 'string',
-    description: departmentDescription,
     ...(specializations.length > 0 ? { enum: specializations } : {}),
   };
-  const recommendedDepartment: Record<string, unknown> =
-    useJsonSchemaUnion
-      ? {
-          anyOf: [departmentStringSchema, { type: 'null' }],
-          description: departmentDescription,
-        }
-      : { ...departmentStringSchema, nullable: true };
+  const recommendedDepartment: Record<string, unknown> = {
+    anyOf: [departmentStringSchema, { type: 'null' }],
+    description: departmentDescription,
+  };
 
   return {
     type: 'object',
@@ -131,6 +149,80 @@ const buildResponseSchema = (
     ],
     additionalProperties: false,
   };
+};
+
+const extractInteractionText = (interaction: unknown): string | undefined => {
+  if (!isRecord(interaction)) {
+    return undefined;
+  }
+
+  if (
+    typeof interaction.output_text === 'string' &&
+    interaction.output_text.trim().length > 0
+  ) {
+    return interaction.output_text;
+  }
+
+  const steps = interaction.steps;
+  if (!Array.isArray(steps)) {
+    return undefined;
+  }
+
+  const textParts: string[] = [];
+  let collecting = false;
+  outer: for (let index = steps.length - 1; index >= 0; index -= 1) {
+    const step = steps[index];
+    if (!isRecord(step)) {
+      continue;
+    }
+    if (step.type === 'user_input') {
+      break;
+    }
+    if (step.type === 'thought') {
+      continue;
+    }
+    if (step.type !== 'model_output') {
+      if (collecting) {
+        break;
+      }
+      continue;
+    }
+    if (!Array.isArray(step.content)) {
+      continue;
+    }
+
+    for (
+      let contentIndex = step.content.length - 1;
+      contentIndex >= 0;
+      contentIndex -= 1
+    ) {
+      const content = step.content[contentIndex];
+      if (isRecord(content) && content.type === 'text') {
+        collecting = true;
+        textParts.push(typeof content.text === 'string' ? content.text : '');
+      } else if (collecting) {
+        break outer;
+      }
+    }
+  }
+
+  const text = textParts.reverse().join('');
+  return text.trim().length > 0 ? text : undefined;
+};
+
+const getInteractionErrorDetails = (
+  interaction: Interactions.Interaction,
+): Array<{ code?: string; message?: string }> => {
+  if (!Array.isArray(interaction.errors)) {
+    return [];
+  }
+
+  return interaction.errors.slice(0, 5).map((error) => ({
+    ...(typeof error?.code === 'string' ? { code: error.code } : {}),
+    ...(typeof error?.message === 'string'
+      ? { message: sanitizeErrorMessage(error.message) }
+      : {}),
+  }));
 };
 
 /**
@@ -196,14 +288,19 @@ const requestGemini = async (
     try {
       const interaction = await ai.interactions.create(params, {
         timeout_ms: env.GEMINI_TIMEOUT_MS,
+        retries: { strategy: 'none' },
       });
 
+      const interactionErrors = getInteractionErrorDetails(interaction);
       if (
         interaction.status !== 'completed' &&
         interaction.status !== 'requires_continuation'
       ) {
         console.error('[ai] Gemini interaction non-completed status', {
           status: interaction.status,
+          ...(interactionErrors.length > 0
+            ? { errors: interactionErrors }
+            : {}),
         });
         throw new AppError(
           502,
@@ -211,7 +308,18 @@ const requestGemini = async (
         );
       }
 
-      text = interaction.output_text;
+      if (interactionErrors.length > 0) {
+        console.error('[ai] Gemini interaction reported errors', {
+          status: interaction.status,
+          errors: interactionErrors,
+        });
+        throw new AppError(
+          502,
+          'AI health assistant returned an incomplete response. Please try again.',
+        );
+      }
+
+      text = extractInteractionText(interaction);
     } catch (error: unknown) {
       if (getErrorStatus(error) !== 404) {
         throw error;
@@ -232,8 +340,11 @@ const requestGemini = async (
           maxOutputTokens: MAX_OUTPUT_TOKENS,
           temperature: 0.2,
           responseMimeType: 'application/json',
-          responseJsonSchema: buildResponseSchema(specializations, true),
-          httpOptions: { timeout: env.GEMINI_TIMEOUT_MS },
+          responseJsonSchema: buildResponseSchema(specializations),
+          httpOptions: {
+            timeout: env.GEMINI_TIMEOUT_MS,
+            retryOptions: { attempts: 1 },
+          },
         },
       });
       text = response.text;

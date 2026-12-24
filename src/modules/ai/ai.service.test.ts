@@ -231,14 +231,21 @@ describe('request construction', () => {
     assert.ok(typeof rf.schema === 'object' && rf.schema !== null);
   });
 
-  it('embeds specializations enum in response_format schema', async () => {
+  it('embeds specializations enum in a standard JSON Schema anyOf branch', async () => {
     mockSpecializations = ['Neurology', 'Oncology'];
     await aiService.chat([{ role: 'user', content: 'Hello' }]);
     const p = capturedParams as Record<string, unknown>;
     const rf = p.response_format as Record<string, unknown>;
     const schema = rf.schema as Record<string, unknown>;
     const props = schema.properties as Record<string, Record<string, unknown>>;
-    assert.deepEqual(props.recommendedDepartment.enum, ['Neurology', 'Oncology']);
+    const recommended = props.recommendedDepartment;
+    const branches = recommended.anyOf as Array<Record<string, unknown>>;
+    assert.equal(branches.length, 2);
+    assert.equal(branches[0].type, 'string');
+    assert.deepEqual(branches[0].enum, ['Neurology', 'Oncology']);
+    assert.deepEqual(branches[1], { type: 'null' });
+    assert.ok(!('enum' in recommended));
+    assert.ok(!('nullable' in recommended));
   });
 
   it('omits enum from schema when no specializations are available', async () => {
@@ -248,13 +255,19 @@ describe('request construction', () => {
     const rf = p.response_format as Record<string, unknown>;
     const schema = rf.schema as Record<string, unknown>;
     const props = schema.properties as Record<string, Record<string, unknown>>;
-    assert.ok(!('enum' in props.recommendedDepartment));
+    const branches = props.recommendedDepartment.anyOf as Array<
+      Record<string, unknown>
+    >;
+    assert.equal(branches[0].type, 'string');
+    assert.ok(!('enum' in branches[0]));
+    assert.deepEqual(branches[1], { type: 'null' });
   });
 
-  it('passes timeout_ms from env in the options argument', async () => {
+  it('passes timeout_ms and disables implicit SDK retries in the options argument', async () => {
     await aiService.chat([{ role: 'user', content: 'Hello' }]);
     const opts = capturedOptions as Record<string, unknown>;
     assert.equal(opts.timeout_ms, 5000);
+    assert.deepEqual(opts.retries, { strategy: 'none' });
   });
 });
 
@@ -283,11 +296,31 @@ describe('GenerateContent fallback', () => {
     ]);
     const config = params.config as Record<string, unknown>;
     assert.equal(config.responseMimeType, 'application/json');
-    assert.equal(
-      (config.httpOptions as Record<string, unknown>).timeout,
-      5000,
+    const httpOptions = config.httpOptions as Record<string, unknown>;
+    assert.equal(httpOptions.timeout, 5000);
+    assert.deepEqual(httpOptions.retryOptions, { attempts: 1 });
+    const fallbackSchema = config.responseJsonSchema as Record<string, unknown>;
+    const fallbackProps = fallbackSchema.properties as Record<
+      string,
+      Record<string, unknown>
+    >;
+    assert.ok(Array.isArray(fallbackProps.recommendedDepartment.anyOf));
+  });
+
+  it('uses GenerateContent when Interactions reports a statusCode-only 404', async () => {
+    mockInteractionResult = makeThrow(
+      Object.assign(new Error('Interactions endpoint not found'), {
+        name: 'CreateInteractionClientError',
+        statusCode: 404,
+      }),
     );
-    assert.ok(config.responseJsonSchema);
+
+    const result = await aiService.chat([
+      { role: 'user', content: 'Hello' },
+    ]);
+
+    assert.equal(result.assistantMessage, 'Fallback response.');
+    assert.ok(capturedGenerateContentParams);
   });
 });
 
@@ -542,6 +575,23 @@ describe('upstream error handling', () => {
     );
   });
 
+  it('maps a statusCode-only 429 error from the Interactions SDK to AppError 503 with busy message', async () => {
+    mockInteractionResult = makeThrow(
+      Object.assign(new Error('rate limited'), {
+        name: 'CreateInteractionClientError',
+        statusCode: 429,
+      }),
+    );
+    await assert.rejects(
+      () => aiService.chat([{ role: 'user', content: 'Hello' }]),
+      (err: unknown) => {
+        assert.equal((err as { statusCode: number }).statusCode, 503);
+        assert.ok((err as Error).message.includes('busy'));
+        return true;
+      },
+    );
+  });
+
   it('maps ApiError 401 to AppError 503', async () => {
     mockInteractionResult = makeThrow(new ApiError({ message: 'unauthorized', status: 401 }));
     await assert.rejects(
@@ -753,6 +803,51 @@ describe('invalid upstream responses', () => {
         return true;
       },
     );
+  });
+
+  it('throws 502 when a completed interaction includes diagnostic errors', async () => {
+    mockInteractionResult = async () => ({
+      status: 'completed',
+      output_text: JSON.stringify({
+        assistantMessage: 'ok',
+        recommendedDepartment: null,
+        requiresUrgentAttention: false,
+      }),
+      errors: [{ code: 'internal', message: 'platform fault' }],
+    });
+    await assert.rejects(
+      () => aiService.chat([{ role: 'user', content: 'Hello' }]),
+      (err: unknown) => {
+        assert.equal((err as { statusCode: number }).statusCode, 502);
+        return true;
+      },
+    );
+  });
+
+  it('extracts text from model_output steps when output_text is absent', async () => {
+    mockInteractionResult = async () => ({
+      status: 'completed',
+      steps: [
+        { type: 'user_input', content: [{ type: 'text', text: 'Hello' }] },
+        {
+          type: 'model_output',
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({
+                assistantMessage: 'Step response.',
+                recommendedDepartment: null,
+                requiresUrgentAttention: false,
+              }),
+            },
+          ],
+        },
+      ],
+    });
+    const result = await aiService.chat([
+      { role: 'user', content: 'Hello' },
+    ]);
+    assert.equal(result.assistantMessage, 'Step response.');
   });
 
   it('throws 502 when interaction status is failed', async () => {

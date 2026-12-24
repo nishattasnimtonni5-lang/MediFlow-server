@@ -1,6 +1,15 @@
 import type { Types } from 'mongoose';
 import type { AppointmentStatus } from '../appointment/appointment.interface.js';
 
+export const DOCTOR_AVAILABILITY_STATUSES = [
+  'Available',
+  'Busy',
+  'Offline',
+] as const;
+
+export type DoctorAvailabilityStatus =
+  (typeof DOCTOR_AVAILABILITY_STATUSES)[number];
+
 export type PublicDoctor = Pick<
   IDoctor,
   | 'doctorId'
@@ -9,6 +18,7 @@ export type PublicDoctor = Pick<
   | 'qualification'
   | 'experienceYears'
   | 'hospital'
+  | 'city'
   | 'consultationFee'
   | 'profileImage'
   | 'bio'
@@ -16,6 +26,7 @@ export type PublicDoctor = Pick<
   | 'reviewCount'
   | 'isVerified'
   | 'isFeatured'
+  | 'availabilityStatus'
 > & { _id: Types.ObjectId };
 
 export type DoctorSearchSortField =
@@ -61,6 +72,7 @@ export interface IDoctor {
   qualification: string;
   experienceYears: number;
   hospital: string;
+  city: string;
   consultationFee: number;
   profileImage?: string;
   bio?: string;
@@ -70,6 +82,8 @@ export interface IDoctor {
   isFeatured: boolean;
   isClaimed: boolean;
   isSuspended?: boolean;
+  availabilityStatus: DoctorAvailabilityStatus;
+  availabilityUpdatedAt?: Date;
   createdAt?: Date;
   updatedAt?: Date;
 }

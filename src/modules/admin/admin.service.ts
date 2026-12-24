@@ -198,6 +198,7 @@ const listDoctors = async (
       { doctorId: { $regex: escaped, $options: 'i' } },
       { specialization: { $regex: escaped, $options: 'i' } },
       { hospital: { $regex: escaped, $options: 'i' } },
+      { city: { $regex: escaped, $options: 'i' } },
     ];
   }
 
