@@ -15,6 +15,7 @@ import { AiRoutes } from '../modules/ai/ai.routes.js';
 import { MeetRoutes } from '../modules/meet.routes.js';
 import { DoctorAvailabilityRoutes } from '../modules/doctor/doctor-availability.routes.js';
 import { BloodDonorRoutes } from '../modules/blood-donor.routes.js';
+import { NotificationRoutes } from '../modules/notification.routes.js';
 import {
   DoctorLiveQueueRoutes,
   PatientQueueRoutes,
@@ -93,6 +94,10 @@ const moduleRoutes = [
   {
     path: '/doctor/live-queue',
     route: DoctorLiveQueueRoutes,
+  },
+  {
+    path: '/notifications',
+    route: NotificationRoutes,
   },
 ];
 moduleRoutes.forEach((route) => {
