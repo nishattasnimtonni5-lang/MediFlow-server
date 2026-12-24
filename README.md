@@ -47,10 +47,15 @@ browser.
 
 Set these backend variables (see `.env.example`):
 
-- `GOOGLE_CALENDAR_CLIENT_ID`
-- `GOOGLE_CALENDAR_CLIENT_SECRET`
+- `GOOGLE_CALENDAR_CLIENT_ID` — the OAuth 2.0 **Web application** client ID
+  (`...apps.googleusercontent.com`), not an API key
+- `GOOGLE_CALENDAR_CLIENT_SECRET` — that client's secret (`GOCSPX-...`). A Google
+  API key (`AIza...`) cannot authorize OAuth and will fail at token exchange
 - `GOOGLE_CALENDAR_REDIRECT_URI`
 - `GOOGLE_TOKEN_ENCRYPTION_KEY`
+
+The OAuth flow does not use a Google API key anywhere; only the client ID and
+client secret from the same OAuth 2.0 client are needed.
 
 `GOOGLE_CALENDAR_REDIRECT_URI` must exactly match the frontend callback URL
 registered for the Calendar OAuth client in Google Cloud Console:
