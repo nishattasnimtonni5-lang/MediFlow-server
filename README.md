@@ -64,3 +64,25 @@ the frontend origin so API CORS allows the callback page. Enable the Google
 Calendar API and request the `https://www.googleapis.com/auth/calendar.events`
 scope. Do not change the Better Auth Google provider or expose Calendar
 credentials/tokens through `NEXT_PUBLIC_*` variables.
+
+### Publishing status and test users
+
+`calendar.events` is a sensitive scope, so the OAuth consent screen starts in
+**Testing** status. In that state Google refuses any account that is not listed
+as a test user and shows `Error 403: access_denied` before the browser ever
+returns to MediFlow, so nothing in this app can bypass it.
+
+- **Local / demo:** add every Google account that will connect under Google
+  Cloud Console → APIs & Services → OAuth consent screen → **Audience** →
+  **Test users**. Test-user refresh tokens expire after 7 days, so Meet link
+  creation starts failing with `invalid_grant` until the doctor reconnects.
+- **Production:** open the same Audience page and click **Publish app**. Unverified
+  apps then work for any Google account behind a "Google hasn't verified this
+  app" warning (Advanced → Continue), capped at 100 users. Submit the app for
+  verification (privacy policy, homepage, authorized domains, scope
+  justification, demo video) to remove the warning and the cap.
+
+Keep the OAuth client, the consent screen and `GOOGLE_CALENDAR_CLIENT_ID` in the
+same Google Cloud project, and register both the local and production callback
+URLs as authorized redirect URIs.
+
