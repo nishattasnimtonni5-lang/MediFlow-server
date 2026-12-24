@@ -6,6 +6,11 @@ interface EnvConfig {
   PORT: number;
   NODE_ENV: 'development' | 'production' | 'test';
   BETTER_AUTH_SECRET: string;
+  /**
+   * Comma-separated list of allowed client origins.  CORS accepts every entry;
+   * payment redirects use the request Origin when allowlisted, otherwise the
+   * first entry.
+   */
   CLIENT_URL: string;
   /** Optional JWT signing secret; falls back to BETTER_AUTH_SECRET when unset. */
   JWT_SECRET: string;

@@ -4,13 +4,11 @@ import router from './routes/index.js';
 import { AnalyticsRoutes } from './modules/analytics.routes.js';
 import { AuthRoutes } from './modules/auth.routes.js';
 import globalErrorHandler from './middlewares/globalErrorHandler.js';
-import env from './config/env.js';
+import { getClientOrigins } from './utils/clientUrl.js';
 import { handleWebhook } from './modules/payment/payment.controller.js';
 import connectDB from './config/db.js';
 
-const allowedOrigins = env.CLIENT_URL.split(',')
-  .map((origin) => origin.trim().replace(/\/+$/, ''))
-  .filter(Boolean);
+const allowedOrigins = getClientOrigins();
 
 const app = express();
 

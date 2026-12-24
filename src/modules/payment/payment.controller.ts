@@ -6,6 +6,7 @@ import catchAsync from '../../utils/catchAsync.js';
 import sendResponse from '../../utils/sendResponse.js';
 import AppError from '../../errors/AppError.js';
 import env from '../../config/env.js';
+import { resolveClientUrl } from '../../utils/clientUrl.js';
 import { paymentService } from './payment.service.js';
 import { buildInvoicePdf } from './payment.invoice.pdf.js';
 import { isValidAppointmentId } from '../appointment/appointment.validation.js';
@@ -37,7 +38,7 @@ export const createCheckoutSession: RequestHandler = catchAsync(
       mode,
       date,
       patientId: patient._id,
-      clientUrl: env.CLIENT_URL,
+      clientUrl: resolveClientUrl(req.get('origin')),
     });
 
     sendResponse(res, {
