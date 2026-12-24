@@ -383,6 +383,113 @@ const createCheckoutSession = async ({
   return { url: session.url!, appointmentId: appointmentId! };
 };
 
+// In-flight de-duplication so webhook retries and the success-page verify
+// reconciliation cannot create duplicate Google Calendar events for the same
+// appointment.
+const meetLinkInFlight = new Map<string, Promise<void>>();
+
+/**
+ * Best-effort Google Meet link creation for a paid Online appointment.
+ *
+ * Safe to call from both the Stripe webhook and the payment verify path:
+ * createMeetEvent is idempotent (it returns an existing link without calling
+ * Google) and this helper never throws, because payment confirmation must not
+ * fail because of Google Calendar.
+ */
+async function ensureAppointmentMeetLink(appointmentId: string): Promise<void> {
+  if (!isCalendarConfigured()) {
+    return;
+  }
+
+  const existingCall = meetLinkInFlight.get(appointmentId);
+  if (existingCall) {
+    return existingCall;
+  }
+
+  const run = (async () => {
+    try {
+      const confirmedAppt = await Appointment.findById(appointmentId)
+        .select({
+          patient: 1,
+          mode: 1,
+          date: 1,
+          startTime: 1,
+          endTime: 1,
+          doctor: 1,
+          meetLink: 1,
+        })
+        .lean<{
+          patient: Types.ObjectId;
+          mode: string;
+          date: string;
+          startTime: string;
+          endTime: string;
+          doctor: { toString(): string };
+          meetLink?: string | null;
+        }>();
+
+      if (confirmedAppt?.mode !== 'Online' || confirmedAppt.meetLink) {
+        return;
+      }
+
+      const doctorUserId = await getDoctorUserIdByObjectId(
+        confirmedAppt.doctor.toString(),
+      );
+      if (!doctorUserId) {
+        return;
+      }
+
+      const patientUser = (await mongoose.connection
+        .collection('user')
+        .findOne(
+          { _id: confirmedAppt.patient },
+          { projection: { name: 1 } },
+        )) as { name?: string } | null;
+      const doctorUser = (await mongoose.connection
+        .collection('doctors')
+        .findOne(
+          { userId: doctorUserId },
+          { projection: { name: 1 } },
+        )) as { name?: string } | null;
+
+      const meetResult = await createMeetEvent({
+        doctorUserId,
+        patientName: patientUser?.name ?? 'Patient',
+        doctorName: doctorUser?.name ?? 'Doctor',
+        date: confirmedAppt.date,
+        startTime: confirmedAppt.startTime,
+        endTime: confirmedAppt.endTime,
+        appointmentId,
+      });
+
+      if (meetResult) {
+        await Appointment.updateOne(
+          { _id: appointmentId },
+          {
+            $set: {
+              meetLink: meetResult.meetLink,
+              calendarEventId: meetResult.calendarEventId,
+            },
+          },
+        );
+      }
+    } catch (meetErr) {
+      // Non-fatal: payment is confirmed, Meet link generation failed
+      console.error(
+        '[payment] Meet link generation failed (non-fatal):',
+        meetErr,
+      );
+    }
+  })();
+
+  meetLinkInFlight.set(appointmentId, run);
+  try {
+    await run;
+  } finally {
+    meetLinkInFlight.delete(appointmentId);
+  }
+}
+
 /**
  * Called by the Stripe webhook handler when a checkout.session.completed event
  * arrives. Marks the appointment as Confirmed and the payment as paid.
@@ -541,66 +648,10 @@ const handleCheckoutCompleted = async (
 
     // ── Google Meet link (Online appointments only) ───────────────────────
     // Run AFTER the transaction so a Meet API failure does not roll back the
-    // confirmed payment.  The appointment is already paid; we simply patch
+    // confirmed payment. The appointment is already paid; we simply patch
     // the meetLink field when possible and log a warning on failure.
-    if (lockedAppointment.status !== 'Cancelled' && isCalendarConfigured()) {
-      try {
-        const confirmedAppt = await Appointment.findById(appointmentId)
-          .select({ mode: 1, date: 1, startTime: 1, endTime: 1, doctor: 1, meetLink: 1 })
-          .lean<{
-            mode: string;
-            date: string;
-            startTime: string;
-            endTime: string;
-            doctor: { toString(): string };
-            meetLink?: string | null;
-          }>();
-
-        if (confirmedAppt?.mode === 'Online') {
-          const doctorUserId = await getDoctorUserIdByObjectId(
-            confirmedAppt.doctor.toString(),
-          );
-          if (doctorUserId) {
-            const patientUser = await mongoose.connection
-              .collection('user')
-              .findOne(
-                { _id: new mongoose.Types.ObjectId(patientId) },
-                { projection: { name: 1 } },
-              ) as { name?: string } | null;
-            const doctorUser = await mongoose.connection
-              .collection('doctors')
-              .findOne(
-                { userId: doctorUserId },
-                { projection: { name: 1 } },
-              ) as { name?: string } | null;
-
-            const meetResult = await createMeetEvent({
-              doctorUserId,
-              patientName: patientUser?.name ?? 'Patient',
-              doctorName: doctorUser?.name ?? 'Doctor',
-              date: confirmedAppt.date,
-              startTime: confirmedAppt.startTime,
-              endTime: confirmedAppt.endTime,
-              appointmentId,
-            });
-
-            if (meetResult) {
-              await Appointment.updateOne(
-                { _id: appointmentId },
-                {
-                  $set: {
-                    meetLink: meetResult.meetLink,
-                    calendarEventId: meetResult.calendarEventId,
-                  },
-                },
-              );
-            }
-          }
-        }
-      } catch (meetErr) {
-        // Non-fatal: payment is confirmed, Meet link generation failed
-        console.error('[payment] Meet link generation failed (non-fatal):', meetErr);
-      }
+    if (lockedAppointment.status !== 'Cancelled') {
+      await ensureAppointmentMeetLink(appointmentId);
     }
 
     if (conflictDetected) {
@@ -930,6 +981,13 @@ const verifyPaymentForPatient = async (
   }
 
   const paid = stripeStatus === 'paid' || localStatus === 'paid';
+
+  // The success page is the only confirmation path when Stripe webhooks are not
+  // configured (e.g. local development). Generate the Meet link here too so
+  // Online appointments get a join link without waiting for the webhook.
+  if (paid && apptStatus === 'Confirmed') {
+    await ensureAppointmentMeetLink(String(payment.appointment));
+  }
 
   return {
     appointmentId: String(payment.appointment),
